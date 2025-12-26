@@ -1,0 +1,20 @@
+# ServiceMonitor en namespace monitoring para que Prometheus lo detecte
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: pushgateway-cost
+  namespace: monitoring
+  labels:
+    app: pushgateway
+    release: prometheus
+spec:
+  selector:
+    matchLabels:
+      app: pushgateway
+  endpoints:
+    - port: http
+      interval: 30s
+      path: /metrics
+  namespaceSelector:
+    matchNames:
+      - cost-exporter

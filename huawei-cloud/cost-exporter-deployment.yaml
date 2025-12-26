@@ -1,0 +1,110 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: huawei-obs-credentials
+  namespace: cost-exporter
+type: Opaque
+stringData:
+  # Reemplazar con tus credenciales de Huawei Cloud IAM
+  access_key: "<TU_HUAWEI_ACCESS_KEY>"
+  secret_key: "<TU_HUAWEI_SECRET_KEY>"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cost-exporter-config
+  namespace: cost-exporter
+data:
+  # Endpoint de OBS según tu región (ej: obs.la-south-2.myhuaweicloud.com)
+  OBS_ENDPOINT: "<TU_OBS_ENDPOINT>"
+  # Nombre del bucket donde Huawei exporta los costos
+  OBS_BUCKET: "<TU_BUCKET_NAME>"
+  # Prefijo/path dentro del bucket donde están los exports
+  OBS_PREFIX: "<TU_PREFIX_PATH>/"
+  # URL del Pushgateway (no cambiar si usas el deployment incluido)
+  PUSHGATEWAY_URL: "pushgateway.cost-exporter.svc.cluster.local:9091"
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cost-exporter
+  namespace: cost-exporter
+  labels:
+    app: cost-exporter
+spec:
+  # Ejecutar todos los días a las 8:00 AM (zona horaria del cluster)
+  schedule: "0 8 * * *"
+  # Mantener historial de los últimos 3 jobs exitosos y 1 fallido
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+  # Si un job no termina antes del siguiente, no crear uno nuevo
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      # Reintentar hasta 3 veces si falla
+      backoffLimit: 3
+      template:
+        metadata:
+          labels:
+            app: cost-exporter
+        spec:
+          tolerations:
+            - key: "karpenter.sh/disrupted"
+              operator: "Exists"
+              effect: "NoSchedule"
+            - key: "CriticalAddonsOnly"
+              operator: "Exists"
+              effect: "NoSchedule"
+          initContainers:
+            - name: install-deps
+              image: python:3.11-slim
+              command:
+                - sh
+                - -c
+                - |
+                  pip install --target=/app/deps esdk-obs-python==3.24.3 prometheus-client==0.19.0
+              volumeMounts:
+                - name: deps
+                  mountPath: /app/deps
+          containers:
+            - name: cost-exporter
+              image: python:3.11-slim
+              command:
+                - python
+                - /app/cost_exporter.py
+              env:
+                - name: PYTHONPATH
+                  value: "/app/deps"
+                - name: OBS_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: huawei-obs-credentials
+                      key: access_key
+                - name: OBS_SECRET_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: huawei-obs-credentials
+                      key: secret_key
+              envFrom:
+                - configMapRef:
+                    name: cost-exporter-config
+              volumeMounts:
+                - name: script
+                  mountPath: /app/cost_exporter.py
+                  subPath: cost_exporter.py
+                - name: deps
+                  mountPath: /app/deps
+              resources:
+                requests:
+                  memory: "64Mi"
+                  cpu: "50m"
+                limits:
+                  memory: "256Mi"
+                  cpu: "200m"
+          volumes:
+            - name: script
+              configMap:
+                name: cost-exporter-script
+            - name: deps
+              emptyDir: {}
+          restartPolicy: OnFailure
